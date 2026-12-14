@@ -16,15 +16,17 @@ export function cleanEmail(value) {
 export function getRecoveryConfig(env = process.env) {
   if (env.HRM_PASSWORD_RECOVERY_ENABLED !== 'true') return null;
   const recipient = cleanEmail(env.HRM_RECOVERY_EMAIL);
-  const from = env.HRM_RECOVERY_FROM?.trim();
-  const apiKey = env.RESEND_API_KEY?.trim();
+  const clientId = env.HRM_GMAIL_CLIENT_ID?.trim();
+  const clientSecret = env.HRM_GMAIL_CLIENT_SECRET?.trim();
+  const refreshToken = env.HRM_GMAIL_REFRESH_TOKEN?.trim();
   const origin = env.HRM_RECOVERY_ORIGIN;
-  if (!recipient || !from || /[\r\n]/.test(from) || !apiKey || !origin) return null;
+  if (!recipient || !/^[a-z0-9][a-z0-9.]*@gmail\.com$/.test(recipient) ||
+      !clientId || !clientSecret || !refreshToken || !origin) return null;
   try {
     const url = new URL(origin);
     if (url.protocol !== 'https:' || url.origin !== origin) return null;
   } catch { return null; }
-  return { recipient, from, apiKey, origin };
+  return { recipient, clientId, clientSecret, refreshToken, origin };
 }
 
 export async function recoveryLimit(db, req, operation, email, now = Date.now()) {
@@ -58,14 +60,42 @@ export function recoveryEmail(email, role, link) {
   };
 }
 
-export async function sendRecoveryEmail(config, email, role, link) {
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + config.apiKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: config.from, to: [config.recipient], ...recoveryEmail(email, role, link) }),
-    signal: AbortSignal.timeout(8000),
+export async function sendRecoveryEmail(config, email, role, link, request = fetch) {
+  const { recipient, clientId, clientSecret, refreshToken } = config;
+  const auth = await request('https://oauth2.googleapis.com/token', {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+    body: new URLSearchParams({
+      client_id: clientId, client_secret: clientSecret,
+      refresh_token: refreshToken, grant_type: 'refresh_token',
+    }),
   });
-  if (!response.ok) throw new Error('Reset email could not be delivered to the mail provider');
+  if (!auth.ok) throw new Error('Gmail authorization failed');
+  const { access_token: token, scope } = await auth.json();
+  if (!token || (scope && scope !== 'https://www.googleapis.com/auth/gmail.send')) {
+    throw new Error('Gmail send-only authorization required');
+  }
+
+  // Only the configured owner mailbox can send or receive recovery messages.
+  const message = recoveryEmail(email, role, link);
+  const boundary = 'hrm_' + randomBytes(18).toString('hex');
+  const part = (type, content) => [
+    '--' + boundary, 'Content-Type: text/' + type + '; charset=UTF-8',
+    'Content-Transfer-Encoding: base64', '',
+    Buffer.from(content).toString('base64').match(/.{1,76}/g).join('\r\n'),
+  ];
+  const mime = [
+    'From: Insight HRM <' + recipient + '>', 'To: ' + recipient,
+    'Subject: ' + message.subject, 'Date: ' + new Date().toUTCString(),
+    'MIME-Version: 1.0', 'Content-Type: multipart/alternative; boundary="' + boundary + '"', '',
+    ...part('plain', message.text), ...part('html', message.html), '--' + boundary + '--', '',
+  ].join('\r\n');
+  const endpoint = 'https://gmail.googleapis.com/gmail/v1/users/' + encodeURIComponent(recipient) + '/messages/send';
+  const response = await request(endpoint, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ raw: Buffer.from(mime).toString('base64url') }),
+  });
+  if (!response.ok || !(await response.json()).id) throw new Error('Gmail delivery failed');
 }
 
 export async function issueRecovery({ db, email, config, send = sendRecoveryEmail, now = () => Date.now() }) {
