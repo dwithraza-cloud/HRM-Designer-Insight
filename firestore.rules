@@ -5,7 +5,7 @@ rules_version = '2';
 // task ownership uses assignedTo.id. Administrative writes validate required data.
 service cloud.firestore {
  match /databases/{database}/documents {
-  function member(){return request.auth!=null && exists(/databases/$(database)/documents/_access/$(request.auth.uid));}
+  function member(){return request.auth!=null && exists(/databases/$(database)/documents/_access/$(request.auth.uid)) && request.auth.token.get('hrmRecoveryVersion','')==scope().get('recoveryVersion','');}
   function scope(){return get(/databases/$(database)/documents/_access/$(request.auth.uid)).data;}
   function admin(){return member() && scope().role=='admin';}
   function manager(){return member() && scope().role=='manager';}
@@ -22,9 +22,11 @@ service cloud.firestore {
   function leave(d,id){return valid(d,id) && d.keys().hasAll(['empId','status','department','employeeName','reason']) && d.reason is string && d.status in ['Pending','Approved','Rejected'];}
   function payroll(d,id){return valid(d,id) && d.keys().hasAll(['empId','netSalary','month']) && d.netSalary is number && d.netSalary>=0 && d.month is string;}
   function document(d,id){return valid(d,id) && d.keys().hasAll(['name','restrictedTo']) && d.restrictedTo in ['all','admin-manager','admin-only'];}
-  match /_access/{id}{allow read:if request.auth!=null && request.auth.uid==id;allow write:if false;}
+  match /_access/{id}{allow read:if member() && request.auth.uid==id;allow write:if false;}
   match /_credentials/{id}{allow read,write:if false;}
   match /_auth_limits/{id}{allow read,write:if false;}
+  match /_password_reset_tokens/{id}{allow read,write:if false;}
+  match /_password_recovery_limits/{id}{allow read,write:if false;}
   match /_task_assignees/{id}{allow read,write:if false;}
   match /user_accounts/{id}{allow read:if admin()||(member()&&request.auth.uid==id);allow write:if false;}
   match /_system_metadata/{id}{
