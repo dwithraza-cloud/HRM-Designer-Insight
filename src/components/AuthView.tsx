@@ -14,6 +14,7 @@ import {
 import { UserProfile, UserRole } from '../types';
 import { authService } from '../services/authService';
 import { InsightLogo } from './InsightLogo';
+import { PasswordRecoveryView } from './PasswordRecoveryView';
 
 interface AuthViewProps {
   mode: 'login' | 'signup';
@@ -36,6 +37,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [rememberMe, setRememberMe] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [recovering, setRecovering] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,6 +77,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
     }
   };
+
+  if (recovering) return <PasswordRecoveryView mode="request" initialEmail={email} onBack={() => setRecovering(false)} />;
 
   return (
     <div id="auth-container" className="min-h-screen w-full flex items-center justify-center p-4 sm:p-6 relative overflow-hidden bg-[#0b1326]">
@@ -162,7 +166,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               {mode === 'login' && (
                 <button
                   type="button"
-                  onClick={() => alert('Contact your HRM administrator to reset your password.')}
+                  onClick={() => { setPassword(''); setErrorMsg(null); setRecovering(true); }}
                   className="text-purple-400 hover:text-purple-300 text-[11px] font-medium"
                 >
                   Forgot password?
