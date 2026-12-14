@@ -26,7 +26,10 @@ export function requestAllowed(req,res){
 export async function actor(req,db,auth){
  const token=String(req.headers.authorization||'');if(!token.startsWith('Bearer '))throw Error('Unauthorized');
  const decoded=await auth.verifyIdToken(token.slice(7),true);const snap=await db.doc('_access/'+decoded.uid).get();
- if(!snap.exists)throw Error('Unauthorized');return {uid:decoded.uid,...snap.data()};
+ if(!snap.exists)throw Error('Unauthorized');
+ const access=snap.data();
+ if((decoded.hrmRecoveryVersion ?? '') !== (access.recoveryVersion ?? ''))throw Error('Unauthorized');
+ return {uid:decoded.uid,...access};
 }
 export async function accessFor(db,account){
  const people=(await db.collection('employees').get()).docs.map(d=>({id:d.id,...d.data()}));
