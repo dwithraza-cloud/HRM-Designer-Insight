@@ -7,7 +7,7 @@ From the existing sign-in screen, **Forgot password?** asks for the HRM work ema
 1. Confirm the recovery inbox is controlled by the authorized HRM owner only, with two-step verification and no forwarding or shared delegation. Use the requested address only after control is verified. For the initial live test, use a dedicated test account with no real employee data.
 2. Use Node 22 or later for the Vercel project. Confirm you are working on the existing Vercel HRM scope and Firebase database supporting the production login; do not migrate or create a parallel organization.
 3. Run the checks below. Review and land the patch with recovery still disabled. Deploy the updated Firestore rules on the existing HRM database so that sessions predating a reset cannot read data. Verify employee, manager, and admin sign-in and their existing access before enabling the recovery route. Check that the Firebase service account can update credentials and revoke Auth sessions; never broaden client-side rules to make recovery work.
-4. Configure a verified sending domain in Resend. Disable mail click tracking on the sender domain so the one-time link is not routed through a tracking redirect. Use an API key that can send only, restricted to the HRM sender domain where possible. The sender identity is separate from the destination Gmail inbox. Never share the key, mailbox password, a reset link, or any new HRM password in chat or GitHub.
+4. Enable the Gmail API for a dedicated OAuth client. Authorize only https://www.googleapis.com/auth/gmail.send with offline access as the owner of the recovery Gmail mailbox. Use a durable production grant, not a temporary testing grant. The owner inbox is also the sender because Sent mail contains reset links. Never share credentials or links in chat, logs or GitHub. Revoke the grant and disable recovery if mailbox control changes.
 
 Production-only Vercel variables:
 
@@ -15,8 +15,9 @@ Production-only Vercel variables:
 | --- | --- |
 | HRM_RECOVERY_ORIGIN | https://hrm-designer-insight.vercel.app (no trailing slash) |
 | HRM_RECOVERY_EMAIL | Confirmed owner recovery inbox |
-| HRM_RECOVERY_FROM | Verified transactional sender, e.g. Insight HRM <recovery@your-verified-domain.example> |
-| RESEND_API_KEY | Sensitive server-side mail key |
+| HRM_GMAIL_CLIENT_ID | Dedicated Google OAuth client ID |
+| HRM_GMAIL_CLIENT_SECRET | Sensitive OAuth client secret |
+| HRM_GMAIL_REFRESH_TOKEN | Sensitive offline grant for the same owner Gmail account |
 | HRM_PASSWORD_RECOVERY_ENABLED | true only after the above checks and approval of the email template |
 | Existing Firebase settings | Keep existing values; do not place secrets in any VITE_ variable |
 
