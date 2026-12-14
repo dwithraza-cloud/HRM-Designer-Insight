@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRecoveryHandler } from '../api/password-recovery.js';
 import { actor, checkPassword } from '../server/firebase.js';
-import { getRecoveryConfig, recoveryEmail } from '../server/password-recovery.js';
+import { getRecoveryConfig, recoveryEmail, sendRecoveryEmail } from '../server/password-recovery.js';
 
 const origin = 'https://hrm.example.test';
-const config = { origin, recipient: 'owner@example.test', from: 'recovery@example.test', apiKey: 'mock-not-a-credential' };
+const config = { origin, recipient: 'mockowner@gmail.com', clientId: 'mock-id', clientSecret: 'mock-secret', refreshToken: 'mock-refresh' };
 const minute = 60_000;
 const freshPassword = 'a-Test-Password-Only-42!';
 function memoryDatabase(seed) {
@@ -193,10 +193,13 @@ test('limits repeated requests and stores no usable raw link if the mail provide
 });
 
 test('configuration requires separate enablement, owner inbox, HTTPS origin and sending credentials', () => {
-  const env = { HRM_RECOVERY_EMAIL: config.recipient, HRM_RECOVERY_ORIGIN: origin, HRM_RECOVERY_FROM: config.from, RESEND_API_KEY: config.apiKey };
+  const env = { HRM_RECOVERY_EMAIL: config.recipient, HRM_RECOVERY_ORIGIN: origin, HRM_GMAIL_CLIENT_ID: config.clientId, HRM_GMAIL_CLIENT_SECRET: config.clientSecret, HRM_GMAIL_REFRESH_TOKEN: config.refreshToken };
   assert.equal(getRecoveryConfig(env), null);
   assert.equal(getRecoveryConfig({ ...env, HRM_PASSWORD_RECOVERY_ENABLED: 'true', HRM_RECOVERY_ORIGIN: origin + '/bad' }), null);
-  assert.equal(getRecoveryConfig({ ...env, HRM_PASSWORD_RECOVERY_ENABLED: 'true', HRM_RECOVERY_FROM: '' }), null);
+  assert.equal(getRecoveryConfig({ ...env, HRM_PASSWORD_RECOVERY_ENABLED: 'true', HRM_GMAIL_REFRESH_TOKEN: '' }), null);
+  for (const value of ['bad,other@gmail.com', 'one@gmail.com\r\nCc: two@gmail.com', 'not-an-email']) {
+    assert.equal(getRecoveryConfig({ ...env, HRM_PASSWORD_RECOVERY_ENABLED: 'true', HRM_RECOVERY_EMAIL: value }), null);
+  }
   assert.deepEqual(getRecoveryConfig({ ...env, HRM_PASSWORD_RECOVERY_ENABLED: 'true' }), config);
   assert.match(recoveryEmail('admin@example.test', 'admin', origin + '/reset-password#token=placeholder').html, />Reset password<\/a>/);
 });
@@ -216,4 +219,48 @@ test('protected routes reject sessions issued before a reset without affecting l
   await assert.rejects(() => actor(req, f.db, session('admin')), /Unauthorized/);
   assert.equal((await actor(req, f.db, session('admin', f.db.records.get('_credentials/admin').recoveryVersion))).role, 'admin');
   assert.equal((await actor(req, f.db, session('employee'))).role, 'employee');
+});
+
+test('Gmail sends the approved text and HTML only through the owner mailbox', async () => {
+  const link = origin + '/reset-password#token=example';
+  const calls = [];
+  const request = async (url, options) => {
+    calls.push({ url, ...options });
+    return Response.json(calls.length === 1
+      ? { access_token: 'test-access', scope: 'https://www.googleapis.com/auth/gmail.send' }
+      : { id: 'test-message' });
+  };
+  await sendRecoveryEmail(config, 'work@example.test', 'manager', link, request);
+  assert.equal(calls.length, 2);
+  const [auth, mail] = calls;
+  assert.equal(auth.url, 'https://oauth2.googleapis.com/token');
+  assert.equal(auth.body.get('refresh_token'), config.refreshToken);
+  assert.equal(auth.body.get('grant_type'), 'refresh_token');
+  assert.equal(mail.url, 'https://gmail.googleapis.com/gmail/v1/users/mockowner%40gmail.com/messages/send');
+  assert.equal(mail.headers.Authorization, 'Bearer test-access');
+  assert.equal(mail.redirect, 'error');
+  const mime = Buffer.from(JSON.parse(mail.body).raw, 'base64url').toString();
+  assert.ok(mime.startsWith('From: Insight HRM <mockowner@gmail.com>\r\nTo: mockowner@gmail.com\r\nSubject: Insight HRM password reset request\r\n'));
+  const parts = mime.split('Content-Transfer-Encoding: base64\r\n\r\n').slice(1)
+    .map(part => Buffer.from(part.split('\r\n--')[0], 'base64').toString());
+  const expected = recoveryEmail('work@example.test', 'manager', link);
+  assert.deepEqual(parts, [expected.text, expected.html]);
+});
+
+test('Gmail rejects failed or over-scoped authorization before sending', async () => {
+  for (const response of [new Response(null, { status: 401 }), Response.json({}),
+      Response.json({ access_token: 'test', scope: 'https://mail.google.com/' })]) {
+    let count = 0;
+    await assert.rejects(sendRecoveryEmail(config, 'work@example.test', 'employee', 'example',
+      async () => { count++; return response; }), /Gmail/);
+    assert.equal(count, 1);
+  }
+});
+
+test('Gmail errors do not expose provider details or count as delivery', async () => {
+  for (const result of [new Response('sensitive', { status: 403 }), Response.json({})]) {
+    await assert.rejects(sendRecoveryEmail(config, 'work@example.test', 'admin', 'example',
+      async url => url.includes('oauth2.') ? Response.json({ access_token: 'test' }) : result),
+      { message: 'Gmail delivery failed' });
+  }
 });
