@@ -11,7 +11,8 @@ export default async function handler(req,res){
   const credential=account?await db.doc('_credentials/'+account.id).get():null;
   if(!account||!credential?.exists||!checkPassword(password,credential.data().hash))return res.status(401).json({success:false,error:'Invalid email or password.'});
   if(!(await db.doc('_access/'+account.id).get()).exists)return res.status(403).json({success:false,error:'Account is not enabled.'});
-  const token=await auth.createCustomToken(account.id);
+  const recoveryVersion=credential.data().recoveryVersion;
+  const token=await auth.createCustomToken(account.id,recoveryVersion ? {hrmRecoveryVersion:recoveryVersion} : undefined);
   return res.status(200).json({success:true,token});
  }catch(error){console.error('HRM login failed',error.code||'unknown');return res.status(503).json({success:false,error:'Sign-in is temporarily unavailable.'});}
 }

@@ -41,8 +41,8 @@ export default async function handler(req,res){
   await db.runTransaction(async tx=>{
    const all=await tx.get(db.collection('user_accounts'));
    if(all.docs.some(d=>d.id!==account.id&&String(d.data().email||'').toLowerCase()===account.email))throw Error('Email is already registered.');
-   tx.set(db.doc('user_accounts/'+account.id),account);tx.set(db.doc('_access/'+account.id),access);
-   if(newPassword)tx.set(db.doc('_credentials/'+account.id),{hash:hashPassword(newPassword)});
+   tx.set(db.doc('user_accounts/'+account.id),account);tx.set(db.doc('_access/'+account.id),access,{merge:true});
+   if(newPassword)tx.set(db.doc('_credentials/'+account.id),{hash:hashPassword(newPassword)},{merge:true});
   });
   if(newPassword)try{await auth.revokeRefreshTokens(account.id)}catch{}
   return res.json({success:true,account:cleanAccount(account),updatedProfile:account.profile});
